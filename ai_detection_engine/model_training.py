@@ -1,16 +1,11 @@
-import json
-import os
+import joblib
 import pandas as pd
 from sklearn.ensemble import IsolationForest
-import joblib
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-LOG_FILE = os.path.join(BASE_DIR, "..", "logs", "traffic_logs.json")
-MODEL_FILE = os.path.join(BASE_DIR, "anomaly_model.pkl")
+from storage import ROOT, readings
+from telemetry import SENSORS as SENSOR_FIELDS
 
-# the sensor fields the model is trained on; any field missing from a
-# given log entry is filled with the column median at training time
-SENSOR_FIELDS = ["temperature", "humidity", "gas", "pressure", "battery"]
+MODEL_FILE = ROOT / "database" / "anomaly_model.pkl"
 
 # crude sanity bounds to drop obviously-broken training rows
 # (e.g. attack traffic) so the model learns "normal", not "attack"
@@ -25,8 +20,7 @@ SANITY_BOUNDS = {
 
 def train_model():
 
-    with open(LOG_FILE) as f:
-        logs = json.load(f)
+    logs = readings()
 
     rows = []
 
@@ -54,9 +48,9 @@ def train_model():
 
     if df.empty:
         raise RuntimeError(
-            "No usable training rows found in traffic_logs.json. "
-            "Run the system for a while (or the attack simulator's benign "
-            "traffic) before training."
+            "No usable readings in the local database. "
+            "Collect representative sensor "
+            "data before training."
         )
 
     # fill any sensors a particular device doesn't report with the column

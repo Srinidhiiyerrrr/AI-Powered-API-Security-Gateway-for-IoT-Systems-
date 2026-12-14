@@ -1,109 +1,98 @@
-# AI-Based IoT API Security Platform
+# IoT security gateway
 
-## Setup
-```bash
-pip install -r requirements.txt
-```
+A local FastAPI gateway checks a device's identity and sensor readings before accepting telemetry. The Streamlit dashboard shows readings, blocked requests and active quarantines. Use it on a development machine with synthetic data.
 
-## Running everything -- one command
-```bash
+![Dashboard showing seven example temperature readings, one warning and two blocked requests](docs/overview.png)
+
+## Start a local demo
+
+Use Python 3.12 and run commands from the repository root.
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 python start_all.py
 ```
-This starts the API server, security gateway, and dashboard together in
-one window -- each line is tagged with which service it's from. Press
-**Ctrl+C once** to stop all three cleanly.
 
-- Windows: double-click `start_all.bat` instead
-- Mac/Linux: `./start_all.sh` instead
+On Windows, activate with `.venv\Scripts\activate`. After setup, `start_all.bat` on Windows and `./start_all.sh` on macOS or Linux also use the local environment. Ctrl+C stops all three services. A service failure shuts down its peers and returns a nonzero exit code.
 
-Once running:
-- API Server: http://127.0.0.1:8000
-- Gateway: http://127.0.0.1:9000
-- Dashboard: http://127.0.0.1:8501 (open this in your browser)
+| Service | Local address | Purpose |
+| --- | --- | --- |
+| Dashboard | [Open dashboard](http://127.0.0.1:8501) | Refresh to see new events and the latest 500 accepted messages |
+| Gateway | [API reference](http://127.0.0.1:9000/docs) | Device authentication and sensor validation |
+| Backend | [Status](http://127.0.0.1:8000/) | Private writes from the gateway |
 
-## Running services individually (for debugging one at a time)
-If something's misbehaving and you want to isolate which service, run
-them separately in their own terminals instead of `start_all.py`:
+### Send one reading
 
-**API server (backend)**
-```bash
-cd api_server
-uvicorn server:app --port 8000
-```
+In another terminal, send a reading with the bundled **public demo key**.
 
-**Security Gateway**
-```bash
-cd security_gateway
-uvicorn gateway_server:app --port 9000
-```
-
-**Dashboard**
-```bash
-cd monitoring_dashboard
-streamlit run dashboard_server.py
-```
-
-## Environment variables (optional)
-```bash
-# JWT signing secret -- if unset, falls back to a dev-only default
-export GATEWAY_JWT_SECRET="pick-a-long-random-string"
-
-# Telegram alerts for DIGITAL_TWIN_ANOMALY / AI_ANOMALY / RATE_LIMIT_BLOCK /
-# FINGERPRINT_MISMATCH events -- if unset, alerts are silently skipped and
-# events are still logged normally.
-export TELEGRAM_BOT_TOKEN="123456:ABC-DEF..."
-export TELEGRAM_CHAT_ID="your_chat_id"
-```
-Set these before running `start_all.py` / `start_all.bat` if you want them.
-
-## Training the AI anomaly model
-Needs some traffic in `logs/traffic_logs.json` first (run the system for a
-while, or run the attack simulator below, then train):
-```bash
-cd ai_detection_engine
-python model_training.py
-```
-Restart the gateway (or re-run `start_all.py`) after training so it picks
-up the new model file.
-
-## Simulating an attack
-```bash
-cd attack_simulation
-python api_spam_attack.py
-```
-
-## Sending a real request (API-key flow)
-```bash
-curl -X POST http://127.0.0.1:9000/device/data \
-  -H "Content-Type: application/json" \
+```sh
+curl -i http://127.0.0.1:9000/device/data \
+  -H 'Content-Type: application/json' \
   -d '{"device_id":"device1","api_key":"KEY123","temperature":25,"humidity":45}'
 ```
 
-## Sending a real request (JWT flow)
-```bash
-# 1. Get a token
-curl -X POST http://127.0.0.1:9000/auth/token \
-  -H "Content-Type: application/json" \
+Expect HTTP 200 and `"status":"success"`. Open **Telemetry** and press **Refresh**. The dashboard groups each sensor by device. Temperature, humidity, gas, pressure and battery accept finite numbers. Include at least one reading.
+
+### Use an expiring token
+
+Send the device ID and key once to `POST /auth/token`. Supply the returned token in the Authorization header for up to one hour.
+
+```sh
+curl http://127.0.0.1:9000/auth/token \
+  -H 'Content-Type: application/json' \
   -d '{"device_id":"device1","api_key":"KEY123"}'
 
-# 2. Use it
-curl -X POST http://127.0.0.1:9000/device/data \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <token from step 1>" \
-  -d '{"device_id":"device1","temperature":25,"humidity":45,"chip_id":"ESP8266_001","firmware_version":"1.0.0"}'
+curl http://127.0.0.1:9000/device/data \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <token>' \
+  -d '{"device_id":"device1","chip_id":"ESP32_001","firmware_version":"1.0.0","temperature":25}'
 ```
 
-## ESP8266 hardware
-See `esp32_devices/README.md` and `esp32_devices/esp8266_firmware.ino`.
+| HTTP status | Meaning |
+| --- | --- |
+| 401 | Check the device identity, API key or token |
+| 403 | Device quarantined, sensor anomaly or address blocked |
+| 422 | Invalid request body |
+| 429 | More than 20 requests from one address in 10 seconds across the two endpoints. The address remains blocked in this dataset |
+| 502 / 503 | Storage unavailable or shared backend key missing |
 
-## Project layout
-- `start_all.py` / `start_all.bat` / `start_all.sh` -- one-command launcher
-- `api_server/` -- backend that only ever sees traffic the gateway has approved
-- `security_gateway/` -- auth (API key + JWT), rate limiting, threat intel,
-  quarantine, digital twin + AI anomaly checks, alerting
-- `ai_detection_engine/` -- digital twin validation + Isolation Forest anomaly model
-- `monitoring_dashboard/` -- Streamlit SOC dashboard
-- `attack_simulation/` -- botnet-style load generator for testing
-- `esp32_devices/` -- real ESP8266 firmware
-- `configs/device_config.yaml` -- per-device API keys, sensor limits, fingerprints
-- `database/`, `logs/` -- runtime state (JSON files, not meant for git)
+A fingerprint mismatch raises a warning. Values outside device limits or an anomaly detected by a trained model trigger a five-minute quarantine. The dashboard distinguishes warnings from blocks and counts an address once.
+
+## Configuration and privacy
+
+- The launcher binds services to loopback. The bundled YAML contains shared sample keys. Keep the demo local. For private configuration, copy `configs/device_config.yaml` to the ignored `configs/device_config.local.yaml`, remove unused devices and assign a unique random key to each device. The local file replaces the demo configuration. Keep secrets out of tracked firmware.
+- The launcher shares a random backend key between the gateway and storage service. JWT signing keys also rotate at restart unless you supply a private `GATEWAY_JWT_SECRET` of at least 32 random bytes.
+- Optional Telegram delivery sends event type, device ID, IP and details outside the machine when both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are configured. The dashboard makes no external geolocation requests.
+- Set `IOT_API_PORT` to change the backend port. Set `IOT_DATA_DIR` to an absolute path for a separate dataset. The default is the repository root. Use a fresh directory for a new demo.
+- This is a single-worker lab application. In-memory throttling, local HTTP and a dashboard without login require an isolated environment. Keep the dashboard and storage service private.
+
+### Existing data
+
+Back up old local files before upgrading. On first use, SQLite imports valid readings from `logs/traffic_logs.json`, event summaries from `logs/security_events.json`, and address and quarantine state from `database/`. The import runs once per new database. Invalid sensor records are skipped. A JSON parse failure rolls back the import so you can repair the source and retry.
+
+New writes go to `database/gateway.sqlite3`. Only the device ID and known sensor values enter traffic storage. Old JSON files are unchanged and may contain credentials. Restrict access to them, review old reports and rotate exposed keys. Keep the database private because security events include IP addresses.
+
+### Optional anomaly detection
+
+The gateway starts with deterministic range checks. Collect representative readings, run `python -m ai_detection_engine.model_training` from the root and restart. The Isolation Forest, feature order and medians are saved in `database/anomaly_model.pkl`. Check [gateway health](http://127.0.0.1:9000/health) for `model_loaded`. Only use models you trained locally. Loading a pickle can execute code.
+
+### Development
+
+For separate service processes, set the same private `IOT_BACKEND_KEY` in the backend and gateway environments. Start each from the root in its own terminal. If using a custom port, update the backend command and set `IOT_API_PORT` for the gateway.
+
+```sh
+python -m uvicorn api_server.server:app --port 8000
+python -m uvicorn security_gateway.gateway_server:app --port 9000 --no-proxy-headers
+python -m streamlit run monitoring_dashboard/dashboard_server.py
+```
+
+Run the local tests with temporary storage and mocked service calls.
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+[ESP8266 hardware notes](esp32_devices/README.md) · [Device profiles](configs/device_config.yaml) · [Regression tests](tests/test_gateway.py)

@@ -1,62 +1,26 @@
-import json
-import os
 import time
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "..", "database", "quarantine_db.json")
+from storage import connection
 
-QUARANTINE_TIME = 300  # seconds
-
-
-def load_db():
-
-    if not os.path.exists(DB_PATH):
-        return {"quarantined_devices": {}}
-
-    with open(DB_PATH, "r") as f:
-        return json.load(f)
-
-
-def save_db(data):
-
-    with open(DB_PATH, "w") as f:
-        json.dump(data, f, indent=4)
+QUARANTINE_TIME = 300
 
 
 def quarantine_device(device_id):
-
-    db = load_db()
-
-    if "quarantined_devices" not in db:
-        db["quarantined_devices"] = {}
-
-    db["quarantined_devices"][device_id] = time.time()
-
-    save_db(db)
+    with connection() as db:
+        db.execute("INSERT OR REPLACE INTO quarantine VALUES (?, ?)", (device_id, time.time()))
 
 
 def is_quarantined(device_id):
-
-    db = load_db()
-
-    devices = db.get("quarantined_devices", {})
-
-    if device_id not in devices:
-        return False
-
-    quarantine_time = devices[device_id]
-
-    if time.time() - quarantine_time > QUARANTINE_TIME:
-        remove_device(device_id)
-        return False
-
-    return True
+    with connection() as db:
+        return (
+            db.execute(
+                "SELECT 1 FROM quarantine WHERE device = ? AND since > ?",
+                (device_id, time.time() - QUARANTINE_TIME),
+            ).fetchone()
+            is not None
+        )
 
 
 def remove_device(device_id):
-
-    db = load_db()
-
-    if device_id in db.get("quarantined_devices", {}):
-        del db["quarantined_devices"][device_id]
-
-    save_db(db)
+    with connection() as db:
+        db.execute("DELETE FROM quarantine WHERE device = ?", (device_id,))

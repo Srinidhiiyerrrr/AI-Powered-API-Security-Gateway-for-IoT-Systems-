@@ -1,18 +1,13 @@
-import json
-import os
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-LOG_FILE = os.path.join(BASE_DIR, "..", "logs", "traffic_logs.json")
-
-SENSOR_FIELDS = ["temperature", "humidity", "gas", "pressure", "battery"]
+from storage import readings
+from telemetry import SENSORS as SENSOR_FIELDS
 
 
 def load_logs():
 
-    with open(LOG_FILE) as f:
-        logs = json.load(f)
+    logs = readings()
 
     rows = []
 
@@ -42,7 +37,6 @@ def detect_anomalies(model, df):
 
 
 if __name__ == "__main__":
-
     df = load_logs()
 
     if df.empty:

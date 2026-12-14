@@ -10,12 +10,15 @@ a device the gateway recognizes.
 3. Select your board (e.g. NodeMCU 1.0) and the correct COM port.
 
 ## Before flashing
-Edit the top of the sketch:
+The default launcher accepts loopback traffic only. Hardware needs a separate, isolated lab network with access limited to the gateway. Use an untracked copy of the sketch and a private device configuration. Keep the backend and dashboard on loopback.
+
+The ESP8266 example uses `device8266` and the ESP32 example uses `device1`. Check these settings in your private copy.
+
 - `WIFI_SSID` / `WIFI_PASSWORD`
 - `GATEWAY_HOST` — your laptop's LAN IP (find with `ipconfig`/`ifconfig`),
   **not** `127.0.0.1` — that would mean "the ESP8266 itself."
 - `DEVICE_ID` / `API_KEY` / `CHIP_ID` / `FIRMWARE_VERSION` — must exactly
-  match an entry in `configs/device_config.yaml` on the gateway.
+  match an entry in `configs/device_config.local.yaml` on the gateway.
 
 ## Sensor wiring
 The `read*()` functions at the top of the sketch are stubbed with random

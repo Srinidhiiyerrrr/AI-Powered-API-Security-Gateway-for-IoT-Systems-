@@ -140,7 +140,7 @@ void sendTelemetry() {
 
   // if auth failed (e.g. token expired early / revoked), force a fresh
   // token on the next cycle instead of retrying with a stale one
-  if (code == 200 && response.indexOf("Authentication failed") != -1) {
+  if (code == 401 || (code == 200 && response.indexOf("Authentication failed") != -1)) {
     jwtToken = "";
   }
 }

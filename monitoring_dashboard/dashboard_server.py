@@ -1,289 +1,154 @@
-import streamlit as st
+"""Local, read-only monitoring view. No third-party IP lookups."""
+
 import json
-import os
+import sqlite3
+import time
+from datetime import UTC, datetime
+
+import altair as alt
 import pandas as pd
-import requests
+import streamlit as st
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.join(BASE_DIR, "..")
+from security_gateway.quarantine_manager import QUARANTINE_TIME
+from storage import BLOCKING_EVENTS, ROOT, dashboard_snapshot, readings
 
-TRAFFIC_LOG = os.path.join(PROJECT_ROOT, "logs", "traffic_logs.json")
-SECURITY_LOG = os.path.join(PROJECT_ROOT, "logs", "security_events.json")
-THREAT_DB = os.path.join(PROJECT_ROOT, "database", "threat_db.json")
-QUARANTINE_DB = os.path.join(PROJECT_ROOT, "database", "quarantine_db.json")
-
-st.set_page_config(page_title="IoT Security Dashboard", layout="wide")
-
-st.title("IoT API Security Monitoring Dashboard")
-
-
-@st.cache_data(ttl=3600)
-def geolocate_ip(ip):
+st.set_page_config(page_title="Gateway overview · IoT security", layout="wide")
+st.markdown(
     """
-    Free lookup via ip-api.com (45 requests/min limit, no key needed).
-    Private/loopback IPs (127.0.0.1, 192.168.x.x, etc.) won't resolve to
-    a real location -- that's expected on a LAN demo setup.
-    """
-    if ip in ("127.0.0.1", "localhost") or ip.startswith(("192.168.", "10.")):
-        return {"country": "Local Network", "city": "-", "isp": "-"}
-
-    try:
-        resp = requests.get(f"http://ip-api.com/json/{ip}", timeout=3)
-        data = resp.json()
-        if data.get("status") == "success":
-            return {
-                "country": data.get("country", "-"),
-                "city": data.get("city", "-"),
-                "isp": data.get("isp", "-"),
-            }
-    except Exception:
-        pass
-
-    return {"country": "Unknown", "city": "-", "isp": "-"}
-
-# ---------------------------
-# REAL-TIME ATTACK COUNTERS
-# ---------------------------
+<style>
+.block-container {padding-top: 4rem; max-width: 1280px}
+[data-testid="stMetric"] {background: white; border: 1px solid #d7e2dd; border-radius: 12px;
+    padding: 1rem 1.25rem;}
+[data-testid="stMetricValue"] {font-weight: 650; font-variant-numeric: tabular-nums}
+h1 {letter-spacing: -0.045em}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+st.caption("IOT SECURITY   /   LOCAL MONITOR")
+left, right = st.columns([5, 1], vertical_alignment="center")
+left.title("Gateway overview")
+right.button("Refresh", icon=":material/refresh:")  # Each click reruns the whole page.
+st.caption(f"Snapshot at {datetime.now(UTC):%H:%M:%S} UTC · Counters cover all stored events.")
 
 try:
+    counts, events, addresses, quarantine, devices = dashboard_snapshot(
+        time.time() - QUARANTINE_TIME
+    )
+    traffic = readings(limit=500)
+except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
+    st.error(
+        "Could not read local state. Check database permissions and the format of older JSON files."
+    )
+    st.stop()
 
-    with open(SECURITY_LOG) as f:
-        events = json.load(f)
+metrics = st.columns(4)
+metrics[0].metric("Security events", sum(counts.values()))
+metrics[1].metric("Blocked requests", sum(counts.get(e, 0) for e in BLOCKING_EVENTS))
+metrics[2].metric("Flagged addresses", len(addresses))
+metrics[3].metric("In quarantine", len(quarantine))
 
-    with open(THREAT_DB) as f:
-        threat_db = json.load(f)
-
-    with open(QUARANTINE_DB) as f:
-        quarantine_db = json.load(f)
-
-    total_attacks = len(events)
-
-    # event types that actually result in a blocked request (i.e. the
-    # gateway returned status="blocked"). FINGERPRINT_MISMATCH is
-    # deliberately excluded -- it's a soft/logged-only check, not a block.
-    BLOCKING_EVENTS = {"DIGITAL_TWIN_ANOMALY", "AI_ANOMALY", "RATE_LIMIT_BLOCK", "AUTH_FAILURE",
-                        "IP_BLOCKED_HIT", "QUARANTINED_DEVICE_HIT"}
-
-    blocked_requests = len([
-        e for e in events
-        if e.get("event", "") in BLOCKING_EVENTS
-    ])
-
-    active_threats = len(threat_db.get("blocked_ips", [])) + len(threat_db.get("suspicious_ips", []))
-
-    quarantined_devices = len(quarantine_db.get("quarantined_devices", {}))
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    col1.metric("Total Attacks", total_attacks)
-    col2.metric("Blocked Requests", blocked_requests)
-    col3.metric("Active Threats", active_threats)
-    col4.metric("Quarantined Devices", quarantined_devices)
-
-except:
-    st.write("Counters not available yet")
-
-# refresh button
-if st.button("Refresh Dashboard"):
-    st.rerun()
-
-# ---------------------------
-# TRAFFIC LOGS
-# ---------------------------
-
-st.header("Traffic Logs")
-
-try:
-
-    with open(TRAFFIC_LOG) as f:
-        traffic = json.load(f)
-
-    df = pd.json_normalize(traffic)
-
-    st.dataframe(df.tail(20))
-
-    st.subheader("Temperature Graph")
-
-    if "data.temperature" in df.columns:
-        temp_df = df.copy()
-        temp_df["data.temperature"] = pd.to_numeric(temp_df["data.temperature"], errors="coerce")
-        temp_df = temp_df.dropna(subset=["data.temperature"]).reset_index(drop=True)
-
-        # Vega-Lite (which Altair uses) treats dots in field names as
-        # nested-path lookups, not literal column names -- "data.temperature"
-        # gets interpreted as "field temperature inside field data" rather
-        # than the literal flat column pandas created. Rename to avoid it.
-        temp_df = temp_df.rename(columns={
-            "data.temperature": "temperature",
-            "data.device_id": "device_id",
-        })
-        temp_df["reading_number"] = temp_df.index
-
-        if not temp_df.empty:
-            import altair as alt
-
-            y_min = temp_df["temperature"].min()
-            y_max = temp_df["temperature"].max()
-            padding = max((y_max - y_min) * 0.1, 1)
-
-            tooltip_fields = ["temperature", "timestamp"]
-            if "device_id" in temp_df.columns:
-                tooltip_fields.insert(0, "device_id")
-
-            chart = alt.Chart(temp_df).mark_line(point=True).encode(
-                x=alt.X("reading_number:Q", title="Reading #"),
-                y=alt.Y("temperature:Q", title="Temperature",
-                        scale=alt.Scale(domain=[y_min - padding, y_max + padding], zero=False)),
-                tooltip=tooltip_fields,
+sensors, activity, controls, audit = st.tabs(
+    ["Telemetry", "Security events", "Access controls", "Local audit"]
+)
+with sensors:
+    st.subheader("Sensor history")
+    if not traffic:
+        st.info(
+            "Waiting for the first accepted reading. Send a sample to the gateway on port 9000."
+        )
+    else:
+        df = pd.DataFrame([{**row["data"], "timestamp": row["timestamp"]} for row in traffic])
+        st.caption("Readings in arrival order · Most recent 500 accepted messages")
+        choices = sorted(
+            set(df.columns) - {"device_id", "timestamp"}, key=lambda k: (k != "temperature", k)
+        )
+        field = st.selectbox("Sensor", choices, format_func=str.title)
+        data = df[[field, "device_id", "timestamp"]].dropna().reset_index(names="Reading")
+        low, high = data[field].min(), data[field].max()
+        padding = max((high - low) * 0.1, 0.5)
+        chart = (
+            alt.Chart(data)
+            .mark_line(point=True)
+            .encode(
+                x=alt.X("Reading:Q", axis=alt.Axis(tickMinStep=1)),
+                y=alt.Y(
+                    field + ":Q",
+                    scale=alt.Scale(domain=[low - padding, high + padding]),
+                    title=field.title(),
+                ),
+                color=alt.Color(
+                    "device_id:N",
+                    title="Device",
+                    scale=alt.Scale(range=["#087568", "#d05a28", "#385abb", "#9353a4"]),
+                ),
+                tooltip=["device_id", "timestamp", field],
             )
+        )
+        st.altair_chart(chart, width="stretch")
+        st.subheader("Latest messages")
+        st.dataframe(df.tail(20).iloc[::-1], hide_index=True, width="stretch")
 
-            st.altair_chart(chart, use_container_width=True)
-        else:
-            st.write("No numeric temperature data yet")
-
-except:
-    st.write("No traffic data yet")
-
-
-# ---------------------------
-# SECURITY EVENTS
-# ---------------------------
-
-st.header("Security Events")
-
-try:
-
-    with open(SECURITY_LOG) as f:
-        events = json.load(f)
-
-    edf = pd.DataFrame(events)
-
-    st.dataframe(edf.tail(20))
-
-    st.subheader("Attack Frequency")
-
-    attack_counts = edf["event"].value_counts()
-
-    st.bar_chart(attack_counts)
-
-    st.subheader("Top Attacking Devices")
-
-    device_counts = edf["device"].value_counts()
-
-    st.bar_chart(device_counts)
-
-except:
-    st.write("No security events yet")
-   
-# ---------------------------
-# THREAT INTELLIGENCE PANEL
-# ---------------------------
-
-st.header("Threat Intelligence")
-
-try:
-
-    with open(THREAT_DB) as f:
-        threat_db = json.load(f)
-
-    blocked_ips = threat_db.get("blocked_ips", [])
-    suspicious_ips = threat_db.get("suspicious_ips", [])
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.subheader("Blocked IPs")
-        st.write(blocked_ips)
-
-    with col2:
-        st.subheader("Suspicious IPs")
-        st.write(suspicious_ips)
-
-    st.subheader("GeoIP Lookup")
-
-    all_ips = sorted(set(blocked_ips + suspicious_ips))
-
-    if all_ips:
-        geo_rows = []
-        for ip in all_ips:
-            geo = geolocate_ip(ip)
-            geo_rows.append({"ip": ip, **geo})
-        st.dataframe(pd.DataFrame(geo_rows))
+with activity:
+    st.subheader("Recent events")
+    if events:
+        st.dataframe(events, hide_index=True, width="stretch")
+        a, b = st.columns(2)
+        a.subheader("By event type")
+        a.bar_chart(pd.Series(counts, name="Events"), horizontal=True)
+        if devices:
+            b.subheader("Most frequently flagged devices")
+            b.bar_chart(pd.DataFrame(devices), x="device", y="events", horizontal=True)
     else:
-        st.write("No flagged IPs to look up yet")
+        st.info("No security events recorded.")
 
-except:
-    st.write("No threat intelligence data")
-# ---------------------------
-# DEVICE QUARANTINE PANEL
-# ---------------------------
-
-import datetime
-
-st.header("Device Quarantine")
-
-try:
-
-    with open(QUARANTINE_DB) as f:
-        quarantine_db = json.load(f)
-
-    quarantined_devices = quarantine_db.get("quarantined_devices", {})
-
-    if len(quarantined_devices) == 0:
-        st.write("No devices quarantined")
-
+with controls:
+    a, b = st.columns(2)
+    a.subheader("Address decisions")
+    if addresses:
+        a.dataframe(
+            [
+                {"IP address": row["ip"], "Decision": "Blocked" if row["blocked"] else "Flagged"}
+                for row in addresses
+            ],
+            hide_index=True,
+            width="stretch",
+        )
     else:
-        st.subheader("Quarantined Devices")
-
-        formatted = []
-
-        for device, ts in quarantined_devices.items():
-            time_str = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
-            formatted.append({
-                "device": device,
-                "quarantined_at": time_str
-            })
-
-        qdf = pd.DataFrame(formatted)
-
-        st.dataframe(qdf)
-
-except:
-    st.write("No quarantine data")
-
-# ---------------------------
-# VULNERABILITY SCAN PANEL
-# ---------------------------
-
-st.subheader("Vulnerability Scan")
-
-VULN_REPORT = os.path.join(PROJECT_ROOT, "database", "vulnerability_report.json")
-
-SEVERITY_COLOR = {
-    "critical": "🔴",
-    "high": "🟠",
-    "medium": "🟡",
-    "low": "🔵",
-    "info": "⚪",
-}
-
-try:
-    with open(VULN_REPORT) as f:
-        vuln_report = json.load(f)
-
-    st.write(f"Last scanned: {vuln_report['scanned_at']} "
-             f"-- {vuln_report['finding_count']} finding(s)")
-
-    if vuln_report["finding_count"] == 0:
-        st.write("No issues found.")
+        a.caption("No addresses flagged.")
+    b.subheader("Active quarantine")
+    if quarantine:
+        b.dataframe(
+            [
+                {
+                    "Device": row["device"],
+                    "Expires (UTC)": datetime.fromtimestamp(
+                        row["since"] + QUARANTINE_TIME, UTC
+                    ).strftime("%H:%M:%S"),
+                }
+                for row in quarantine
+            ],
+            hide_index=True,
+            width="stretch",
+        )
     else:
-        for finding in vuln_report["findings"]:
-            icon = SEVERITY_COLOR.get(finding["severity"], "⚪")
-            with st.expander(f"{icon} [{finding['severity'].upper()}] {finding['title']}"):
-                st.write(finding["detail"])
+        b.caption("All quarantine periods have ended." if events else "No devices in quarantine.")
 
-except FileNotFoundError:
-    st.write("No scan run yet. From the `vulnerability_scanner/` folder, run: "
-             "`python scanner.py`")
-except Exception:
-    st.write("Could not load vulnerability report")
+with audit:
+    st.subheader("Last saved assessment")
+    try:
+        report = json.loads(
+            (ROOT / "database/vulnerability_report.json").read_text(encoding="utf-8")
+        )
+        # Older details could contain raw device keys. Show summary fields only.
+        summary = [
+            {"Severity": item["severity"].upper(), "Finding": item["title"]}
+            for item in report["findings"]
+        ]
+        st.caption(f"{report['scanned_at']} · {len(summary)} findings")
+        if summary:
+            st.dataframe(summary, hide_index=True, width="stretch")
+    except FileNotFoundError:
+        st.caption("No saved assessment available.")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        st.warning("Could not read the saved assessment.")

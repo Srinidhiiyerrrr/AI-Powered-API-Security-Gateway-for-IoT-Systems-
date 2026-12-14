@@ -1,18 +1,14 @@
-# Virtual environments
-venv/
-api_server/venv/
 .venv/
-
-# Python
+venv/
 __pycache__/
-*.pyc
-
-# Trained model artifacts (regenerate with model_training.py)
-# Comment this out if you want to version-control the trained model
-# ai_detection_engine/anomaly_model.pkl
-
-# Runtime data (grows during operation)
-logs/*.json
-database/*.json
-!logs/.gitkeep
-!database/.gitkeep
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+!.env.example
+configs/*.local.yaml
+esp32_devices/**/secrets.h
+*.pkl
+logs/
+database/

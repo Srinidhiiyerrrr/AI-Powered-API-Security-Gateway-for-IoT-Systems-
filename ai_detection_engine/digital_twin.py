@@ -1,7 +1,4 @@
-import yaml
-import os
-
-CONFIG_PATH = os.path.join(os.path.dirname(__file__), "..", "configs", "device_config.yaml")
+from security_gateway.auth_manager import load_device_config
 
 # sensors we know how to validate; each maps to a default safe range
 # used only if a device's config doesn't specify that sensor
@@ -14,33 +11,15 @@ DEFAULT_LIMITS = {
 }
 
 
-def load_device_profiles():
-
-    if not os.path.exists(CONFIG_PATH):
-        return {}
-
-    with open(CONFIG_PATH, "r") as f:
-        config = yaml.safe_load(f)
-
-    devices = config.get("devices", {}) if config else {}
-
-    profiles = {}
-
-    for device_id, cfg in devices.items():
-        limits = cfg.get("limits", {}) if cfg else {}
-
-        # backward-compat: old config used flat min_temp/max_temp
-        if not limits and ("min_temp" in cfg or "max_temp" in cfg):
-            limits = {
-                "temperature": {
-                    "min": cfg.get("min_temp", 20),
-                    "max": cfg.get("max_temp", 40),
-                }
-            }
-
-        profiles[device_id] = limits
-
-    return profiles
+def device_limits_for(device_id):
+    config = load_device_config().get(device_id) or {}
+    if config.get("limits"):
+        return config["limits"]
+    if "min_temp" in config or "max_temp" in config:
+        return {
+            "temperature": {"min": config.get("min_temp", 20), "max": config.get("max_temp", 40)}
+        }
+    return {}
 
 
 def digital_twin_check(device_id, readings):
@@ -55,8 +34,7 @@ def digital_twin_check(device_id, readings):
         # backward-compat: caller passed a bare temperature value
         readings = {"temperature": readings}
 
-    profiles = load_device_profiles()
-    device_limits = profiles.get(device_id, {})
+    device_limits = device_limits_for(device_id)
 
     violations = []
 
@@ -70,8 +48,7 @@ def digital_twin_check(device_id, readings):
 
         if value < limits["min"] or value > limits["max"]:
             violations.append(
-                f"{sensor}={value} outside expected range "
-                f"[{limits['min']}, {limits['max']}]"
+                f"{sensor}={value} outside expected range [{limits['min']}, {limits['max']}]"
             )
 
     return (len(violations) == 0, violations)

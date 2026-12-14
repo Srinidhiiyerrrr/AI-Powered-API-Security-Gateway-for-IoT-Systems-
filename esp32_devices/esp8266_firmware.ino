@@ -29,7 +29,7 @@ const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 const char* GATEWAY_HOST  = "http://192.168.1.100:9000";
 
 // ---------------- Device Identity ----------------
-const char* DEVICE_ID         = "device1";       // must match device_config.yaml
+const char* DEVICE_ID         = "device8266";       // must match device_config.yaml
 const char* API_KEY           = "KEY123";         // must match device_config.yaml
 const char* CHIP_ID           = "ESP8266_001";    // must match fingerprint.chip_id
 const char* FIRMWARE_VERSION  = "1.0.0";          // must match fingerprint.firmware_version
@@ -142,7 +142,7 @@ void sendTelemetry() {
 
   // if auth failed (e.g. token expired early / revoked), force a fresh
   // token on the next cycle instead of retrying with a stale one
-  if (code == 200 && response.indexOf("Authentication failed") != -1) {
+  if (code == 401 || (code == 200 && response.indexOf("Authentication failed") != -1)) {
     jwtToken = "";
   }
 }

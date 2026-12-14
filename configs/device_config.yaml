@@ -12,6 +12,18 @@ devices:
       pressure: {min: 950, max: 1050}
       battery: {min: 3.0, max: 4.2}
 
+  device8266:
+    api_key: KEY123
+    fingerprint:
+      chip_id: "ESP8266_001"
+      firmware_version: "1.0.0"
+    limits:
+      temperature: {min: 20, max: 40}
+      humidity: {min: 20, max: 90}
+      gas: {min: 0, max: 400}
+      pressure: {min: 950, max: 1050}
+      battery: {min: 3.0, max: 4.2}
+
   bot_device_0:
     api_key: KEY123
     limits:

@@ -1,29 +1,27 @@
 import time
+from collections import deque
+from threading import Lock
 
-# in-memory request history per IP: { ip: [timestamp, timestamp, ...] }
+BLOCK_LIMIT = 20
+TIME_WINDOW = 10
 request_counter = {}
-
-BLOCK_LIMIT = 20   # max requests
-TIME_WINDOW = 10   # seconds
+_lock = Lock()
+_last_prune = 0.0
 
 
 def is_rate_limited(client_ip):
-    """
-    Returns True if client_ip has exceeded BLOCK_LIMIT requests
-    within the last TIME_WINDOW seconds.
-    """
-
-    current_time = time.time()
-
-    if client_ip not in request_counter:
-        request_counter[client_ip] = []
-
-    request_counter[client_ip].append(current_time)
-
-    # keep only requests inside the sliding time window
-    request_counter[client_ip] = [
-        t for t in request_counter[client_ip]
-        if current_time - t < TIME_WINDOW
-    ]
-
-    return len(request_counter[client_ip]) > BLOCK_LIMIT
+    """Bound the sliding window per IP and periodically release idle clients."""
+    global _last_prune
+    with _lock:
+        now = time.monotonic()
+        cutoff = now - TIME_WINDOW
+        if _last_prune <= cutoff:
+            for ip in list(request_counter):
+                if request_counter[ip][-1] <= cutoff:
+                    del request_counter[ip]
+            _last_prune = now
+        history = request_counter.setdefault(client_ip, deque(maxlen=BLOCK_LIMIT + 1))
+        while history and history[0] <= cutoff:
+            history.popleft()
+        history.append(now)
+        return len(history) > BLOCK_LIMIT

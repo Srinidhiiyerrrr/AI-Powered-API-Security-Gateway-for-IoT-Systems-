@@ -1,134 +1,101 @@
-"""
-One-command launcher for the IoT API Security Platform.
-Starts the API server, the security gateway, and the dashboard together,
-and shuts all three down cleanly on Ctrl+C.
+"""Run all three local services and clean up the others if any service exits."""
 
-Usage:
-    python start_all.py
-"""
-
+import os
+import secrets
+import signal
 import subprocess
 import sys
-import os
 import threading
-import time
-import signal
+from pathlib import Path
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
-# python executable currently running this script (works inside venvs too)
+ROOT = Path(__file__).resolve().parent
 PYTHON = sys.executable
-
-SERVICES = [
-    {
-        "name": "API-SERVER",
-        "cwd": os.path.join(BASE_DIR, "api_server"),
-        "cmd": [PYTHON, "-m", "uvicorn", "server:app", "--port", "8000"],
-    },
-    {
-        "name": "GATEWAY   ",
-        "cwd": os.path.join(BASE_DIR, "security_gateway"),
-        "cmd": [PYTHON, "-m", "uvicorn", "gateway_server:app", "--port", "9000"],
-        "delay": 1.5,  # give the API server a head start
-    },
-    {
-        "name": "DASHBOARD ",
-        "cwd": os.path.join(BASE_DIR, "monitoring_dashboard"),
-        "cmd": [PYTHON, "-m", "streamlit", "run", "dashboard_server.py",
-                "--server.headless", "true"],
-        "delay": 2.0,  # give the gateway a head start
-    },
-]
-
-processes = []
-
-
-def stream_output(proc, name):
-    """Reads a subprocess's stdout line by line and prefixes it with its
-    service name, so all three services' logs are readable in one window."""
-    for line in iter(proc.stdout.readline, b""):
-        if not line:
-            break
-        try:
-            text = line.decode(errors="replace").rstrip()
-        except Exception:
-            text = str(line)
-        print(f"[{name}] {text}")
+API_PORT = str(int(os.getenv("IOT_API_PORT", "8000")))
+SERVICES = {
+    "API": [PYTHON, "-m", "uvicorn", "api_server.server:app", "--port", API_PORT],
+    "Gateway": [
+        PYTHON,
+        "-m",
+        "uvicorn",
+        "security_gateway.gateway_server:app",
+        "--port",
+        "9000",
+        "--no-proxy-headers",
+    ],
+    "Dashboard": [
+        PYTHON,
+        "-m",
+        "streamlit",
+        "run",
+        "monitoring_dashboard/dashboard_server.py",
+        "--server.address=127.0.0.1",
+        "--server.port=8501",
+        "--server.headless=true",
+        "--browser.gatherUsageStats=false",
+    ],
+}
 
 
-def start_service(service):
-    if "delay" in service:
-        time.sleep(service["delay"])
-
-    print(f"[{service['name']}] starting...")
-
-    proc = subprocess.Popen(
-        service["cmd"],
-        cwd=service["cwd"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    processes.append(proc)
-
-    t = threading.Thread(target=stream_output, args=(proc, service["name"]), daemon=True)
-    t.start()
-
-
-def shutdown(*_args):
-    print("\nShutting down all services...")
-    for proc in processes:
-        if proc.poll() is None:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-
-    # give them a moment to exit cleanly, then force-kill anything left
-    time.sleep(2)
-    for proc in processes:
-        if proc.poll() is None:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-
-    sys.exit(0)
+def stream(proc, name):
+    with proc.stdout:
+        for line in proc.stdout:
+            print(f"[{name}] {line.rstrip()}", flush=True)
 
 
 def main():
-    signal.signal(signal.SIGINT, shutdown)
-    if hasattr(signal, "SIGTERM"):
-        signal.signal(signal.SIGTERM, shutdown)
-
-    print("=" * 60)
-    print("IoT API Security Platform -- starting all services")
-    print("=" * 60)
-    print("API Server : http://127.0.0.1:8000")
-    print("Gateway    : http://127.0.0.1:9000")
-    print("Dashboard  : http://127.0.0.1:8501")
-    print("=" * 60)
-    print("Press Ctrl+C to stop everything.\n")
-
-    threads = []
-    for service in SERVICES:
-        t = threading.Thread(target=start_service, args=(service,))
-        t.start()
-        threads.append(t)
-
-    for t in threads:
-        t.join()
-
-    # keep the main thread alive while the services run in the background
+    stop = threading.Event()
+    children = {}
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    key = os.getenv("IOT_BACKEND_KEY") or secrets.token_hex(32)
+    print(
+        f"Local API on {API_PORT} · Gateway on 9000 · Dashboard at http://127.0.0.1:8501",
+        flush=True,
+    )
     try:
-        while True:
-            time.sleep(1)
-            # if any service died unexpectedly, say so (but keep others running)
-            for proc, service in zip(processes, SERVICES):
-                if proc.poll() is not None:
-                    pass
-    except KeyboardInterrupt:
-        shutdown()
+        for name, command in SERVICES.items():
+            if stop.is_set():
+                break
+            env = os.environ.copy()
+            if name != "Gateway":
+                for setting in ("GATEWAY_JWT_SECRET", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+                    env.pop(setting, None)
+            if name == "Dashboard":
+                env.pop("IOT_BACKEND_KEY", None)
+            else:
+                env["IOT_BACKEND_KEY"] = key
+            proc = subprocess.Popen(
+                command,
+                cwd=ROOT,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            children[name] = proc
+            threading.Thread(target=stream, args=(proc, name), daemon=True).start()
+        while not stop.wait(0.25):
+            for name, proc in children.items():
+                code = proc.poll()
+                if code is not None:
+                    print(
+                        f"{name} stopped unexpectedly (exit {code}). Shutting down.",
+                        file=sys.stderr,
+                    )
+                    return code or 1
+        return 0
+    finally:
+        for proc in children.values():
+            if proc.poll() is None:
+                proc.terminate()
+        for proc in children.values():
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
